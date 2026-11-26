@@ -31,13 +31,14 @@ class DSPEngine:
     def is_artifact(
         self,
         signal_chunk: np.ndarray,
-        threshold_sigma: float = 3.0,
+        threshold_sigma: float = 4.0,
         baseline_threshold: Optional[float] = None
     ) -> bool:
         """
-        Lightweight 3-sigma amplitude artifact check.
-        Flags/rejects frames where max(abs(signal)) > threshold_sigma * std
-        (or baseline threshold) so muscle/blink spikes don't trigger motors.
+        Lightweight amplitude artifact check.
+        Flags/rejects frames where max(abs(signal)) > threshold_sigma * std (default 4.0)
+        or explicit high-amplitude threshold so muscle/blink spikes don't trigger motors
+        without falsely rejecting normal Gaussian noise.
         """
         if len(signal_chunk) == 0:
             return False
@@ -52,7 +53,7 @@ class DSPEngine:
 
         return bool(peak > threshold_sigma * std)
 
-    def check_artifact(self, signal_chunk: np.ndarray, threshold_sigma: float = 3.0) -> bool:
+    def check_artifact(self, signal_chunk: np.ndarray, threshold_sigma: float = 4.0) -> bool:
         """Alias for is_artifact."""
         return self.is_artifact(signal_chunk, threshold_sigma=threshold_sigma)
 
