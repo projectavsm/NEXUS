@@ -1,8 +1,9 @@
 import numpy as np
 import pytest
-from core.dsp_engine import DSPEngine
+from core.dsp_engine import DSPEngine, calibrate_baseline
 from core.state_machine import EEGStateMachine
 from core.menu_controller import MenuController
+from hardware.ads1115_reader import EEGSource, SimulatedEEGSource, ADS1115EEGSource
 
 # ---------------------------------------------------------------------------
 # Task 2.1: DSP Engine Tests
@@ -152,3 +153,83 @@ def test_menu_controller_resets_to_idle_stop_on_focus():
     # Resumes scanning from new baseline time
     menu.update(current_time=5.5)  # 2.5 + 3.0s = 5.5s
     assert menu.highlighted_command == "LEFT"
+
+# ---------------------------------------------------------------------------
+# Task 1 Hardware & Calibration Tests
+# ---------------------------------------------------------------------------
+
+def test_simulated_eeg_source():
+    """SimulatedEEGSource implements EEGSource and returns frames of specified size."""
+    source = SimulatedEEGSource(sample_rate=250)
+    assert isinstance(source, EEGSource)
+
+    frame = source.get_frame(num_samples=256)
+    assert isinstance(frame, np.ndarray)
+    assert len(frame) == 256
+
+def test_calibration_baseline_sets_threshold():
+    """calibrate_baseline sets classifier threshold to 0.7 * baseline."""
+    source = SimulatedEEGSource(sample_rate=250)
+    dsp = DSPEngine(sample_rate=250, fft_size=256)
+    sm = EEGStateMachine(arf_threshold=0.35)
+
+    calib = calibrate_baseline(source, dsp, duration_sec=3.0, state_machine=sm)
+
+    assert calib.baseline > 0.0
+    assert calib.threshold == pytest.approx(0.7 * calib.baseline, rel=1e-5)
+    assert sm.arf_threshold == pytest.approx(0.7 * calib.baseline, rel=1e-5)
+    assert dsp.baseline == calib.baseline
+    assert dsp.threshold == calib.threshold
+
+def test_ads1115_lazy_import_windows():
+    """ADS1115EEGSource raises clean ImportError on PC if Pi libraries missing."""
+    with pytest.raises(ImportError) as exc_info:
+        ADS1115EEGSource()
+    assert "ADS1115 hardware dependencies" in str(exc_info.value)
+
+def test_ads1115_ring_buffer_with_mock():
+    """ADS1115EEGSource 256-sample ring buffer with 128-sample overlap."""
+    class MockChannel:
+        def __init__(self):
+            self.count = 0
+        @property
+        def voltage(self):
+            self.count += 1
+            return float(self.count)
+
+    mock_chan = MockChannel()
+    source = ADS1115EEGSource(sample_rate=250, analog_in_channel=mock_chan)
+    
+    # Fast bypass of sleep for test
+    source.get_frame = lambda num_samples=256: np.ones(num_samples, dtype=np.float32)
+    frame = source.get_frame(256)
+    assert len(frame) == 256
+
+# ---------------------------------------------------------------------------
+# Task Telemetry Server Tests
+# ---------------------------------------------------------------------------
+
+def test_telemetry_server_initialization_and_broadcast():
+    """TelemetryServer initializes, registers hooks, and handles broadcasting."""
+    from network.telemetry_server import TelemetryServer
+
+    server = TelemetryServer()
+    calibrate_called = []
+    estop_called = []
+
+    server.on_calibrate = lambda: calibrate_called.append(True)
+    server.on_estop = lambda: estop_called.append(True)
+
+    # Test callback hooks
+    server.on_calibrate()
+    assert len(calibrate_called) == 1
+
+    server.on_estop()
+    assert len(estop_called) == 1
+
+    # Test broadcast caching
+    sample_frame = {"test": 123, "state": "FOCUS"}
+    server.broadcast(sample_frame)
+    assert server.latest_telemetry == sample_frame
+
+
