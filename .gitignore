@@ -1,0 +1,27 @@
+@"
+# Python
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Environment & Secrets
+.env
+
+# IDE & OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Arduino / ESP32 build artifacts
+*.bin
+*.elf
+build/
+
+# Optional: uncomment if you don't want proposal drafts in the code repo
+# *.docx
+# *.pdf
+"@ | Out-File -FilePath .gitignore -Encoding utf8
