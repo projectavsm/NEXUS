@@ -25,3 +25,6 @@ build/
 # *.docx
 # *.pdf
 "@ | Out-File -FilePath .gitignore -Encoding utf8
+# Next.js Dashboard
+dashboard/node_modules/
+dashboard/.next/
