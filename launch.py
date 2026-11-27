@@ -21,6 +21,7 @@ DASHBOARD_DIR = ROOT_DIR / "dashboard"
 DASHBOARD_OUT = DASHBOARD_DIR / "out"
 
 spawned_processes = []
+shutdown_requested = False
 
 def get_lan_ip() -> str:
     """Auto-detects the machine's primary LAN IPv4 address."""
@@ -46,46 +47,41 @@ def check_i2c_hardware():
             print("Please enable I2C via: sudo raspi-config -> Interface Options -> I2C, then reboot.\n")
             sys.exit(1)
 
-def kill_process_tree(proc: subprocess.Popen):
-    """Cleanly terminates the process tree across Windows and Linux."""
-    if proc.poll() is not None:
-        return
-    pid = proc.pid
-    is_win = platform.system() == "Windows"
-    if is_win:
-        try:
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False
-            )
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-    else:
-        try:
-            pgid = os.getpgid(pid)
-            os.killpg(pgid, signal.SIGTERM)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
-
 def shutdown_all():
-    """Shuts down all spawned child processes and waits for completion."""
+    """Shuts down all spawned child processes and exits immediately."""
     print("\n[NEXUS] Initiating clean shutdown...")
     for proc in spawned_processes:
-        kill_process_tree(proc)
-    for proc in spawned_processes:
-        try:
-            proc.wait(timeout=3)
-        except Exception:
-            pass
+        if proc.poll() is None:
+            if os.name == "nt":
+                try:
+                    subprocess.run(
+                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        check=False,
+                    )
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            else:
+                try:
+                    pgid = os.getpgid(proc.pid)
+                    os.killpg(pgid, signal.SIGTERM)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
     print("[NEXUS] Shutdown complete.")
+    os._exit(0)
+
+def sigint_handler(sig, frame):
+    """Signal handler that flags immediate shutdown on Ctrl+C."""
+    global shutdown_requested
+    shutdown_requested = True
+    shutdown_all()
 
 def stream_pipe(pipe, prefix: str):
     """Streams output lines with a clean prefix."""
@@ -103,6 +99,7 @@ def stream_pipe(pipe, prefix: str):
             pass
 
 def main():
+    global shutdown_requested
     parser = argparse.ArgumentParser(
         description="NEXUS BCI Unified System Launcher (Windows & Raspberry Pi OS)"
     )
@@ -131,7 +128,6 @@ def main():
 
     args = parser.parse_args()
 
-    # Determine mode: live if requested, dev if requested, else sim
     is_live = args.live
     is_dev = args.dev
     mode_name = "LIVE (Raspberry Pi 5)" if is_live else ("DEVELOPER (Hot Reload)" if is_dev else "SIMULATION (PC Static)")
@@ -174,14 +170,10 @@ def main():
     print("==================================================================\n")
 
     # Signal handlers
-    def sig_handler(sig, frame):
-        shutdown_all()
-        sys.exit(0)
+    signal.signal(signal.SIGINT, sigint_handler)
+    signal.signal(signal.SIGTERM, sigint_handler)
 
-    signal.signal(signal.SIGINT, sig_handler)
-    signal.signal(signal.SIGTERM, sig_handler)
-
-    is_win = platform.system() == "Windows"
+    is_win = os.name == "nt"
     extra_flags = {}
     if is_win:
         extra_flags["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -222,7 +214,7 @@ def main():
             )
             spawned_processes.append(dash_proc)
 
-            # Threaded streamers
+            # Threaded streamers (daemon threads, never joined)
             t1 = threading.Thread(target=stream_pipe, args=(backend_proc.stdout, "[BACKEND]"), daemon=True)
             t2 = threading.Thread(target=stream_pipe, args=(backend_proc.stderr, "[BACKEND ERR]"), daemon=True)
             t3 = threading.Thread(target=stream_pipe, args=(dash_proc.stdout, "[DASHBOARD]"), daemon=True)
@@ -231,15 +223,15 @@ def main():
             for t in (t1, t2, t3, t4):
                 t.start()
 
-            # Monitor loop
-            while True:
+            # Non-blocking polling loop
+            while not shutdown_requested:
                 if backend_proc.poll() is not None:
                     print(f"[NEXUS] Backend process exited with code {backend_proc.returncode}.")
                     break
                 if dash_proc.poll() is not None:
                     print(f"[NEXUS] Dashboard process exited with code {dash_proc.returncode}.")
                     break
-                time.sleep(0.5)
+                time.sleep(0.2)
 
         else:
             # Static Single-Process Mode (--sim or --live)
@@ -256,7 +248,12 @@ def main():
                 **extra_flags
             )
             spawned_processes.append(backend_proc)
-            backend_proc.wait()
+
+            # Non-blocking polling loop (avoids blocking proc.wait())
+            while not shutdown_requested:
+                if backend_proc.poll() is not None:
+                    break
+                time.sleep(0.2)
 
     except KeyboardInterrupt:
         pass
